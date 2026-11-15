@@ -24,17 +24,26 @@ EMERGENCY_CARE_FILE_NAME = "9789241513081-eng_copy.pdf"
 PREFERRED_SELF_CARE_FILE_NAMES = {
     "self_care.pdf",
     "Know-your-medicines-Article_copy.pdf",
+    "Know-your-medicines-Article_copy (1).pdf",
     "Medicines-in-My-Home--Information-for-Students-on-the-Safe-Use-of-Over-the-Counter-Medicines_copy.pdf",
 }
 
 SELF_CARE_SEARCH_ADDITION = " self-care tips, home care and over-the-counter medicine"
 NO_INFORMATION_START = "sorry, i don't have that information"
 NO_INFORMATION_REPLY = "Sorry, I don't have that information. Please contact the clinic."
+NO_INFORMATION_CLINIC_REMINDER = ("\n\nPlease visit the University of Baguio Medical-Dental Clinic "
+                                  "so they can check it properly. Consultation is available "
+                                  "Monday to Friday, 8:00 AM to 5:00 PM, or you can call "
+                                  "(074) 442-3071.")
 
 FOLLOW_UP_PHRASES = [
     "what do i do", "what should i do", "what can i do", "what now", "what else",
     "how do i treat", "how to treat", "any tips", "any advice", "is it serious",
-    "should i worry", "how long will it last",
+    "should i worry", "how long will it last", "how long will it take",
+    "what could be the causes", "what could be the cause", "what are the causes",
+    "what is the cause", "what causes it", "what could cause it", "what could it be",
+    "why does it hurt", "why is that", "is it dangerous", "will it go away",
+    "what about medicine", "what medicine can i take", "what can i take",
 ]
 
 OUT_OF_SCOPE_REPLY = ("Sorry, I can't help with that. I can only answer questions about the "
@@ -92,11 +101,9 @@ SYMPATHY_REPLIES = [
     "I'm sorry you're experiencing that. ",
 ]
 MODEL_SYMPATHY_STARTS = ("oh no", "i'm sorry", "i am sorry", "i'm so sorry", "sorry")
-CLINIC_VISIT_REMINDER = ("\n\nThis is general information, not a diagnosis, so please don't "
-                         "self-diagnose. If you start feeling worse, or your symptoms are severe "
-                         "or last more than a few days, please visit the University of Baguio "
-                         "Medical-Dental Clinic. Consultation is available Monday to Friday, "
-                         "8:00 AM to 5:00 PM.")
+CLINIC_VISIT_REMINDER = ("\n\nIf you start feeling worse, or your symptoms are severe "
+                         "or last more than a few days, I recommend that you visit the University of Baguio "
+                         "Medical-Dental Clinic for further evaluation. Consultation is available Monday to Friday, 8:00 AM to 5:00 PM")
 
 CANNOT_VISIT_CLINIC_PHRASES = [
     "can't go to the clinic", "cant go to the clinic", "cannot go to the clinic",
@@ -115,7 +122,7 @@ CANNOT_VISIT_CLINIC_REPLY = (
 ABOUT_BOT_PHRASES = [
     "what can you do", "what do you do", "what can you answer", "what questions can you answer",
     "what do you provide", "what do you offer", "what can i ask", "what are you",
-    "who are you", "what is this", "how can you help", "can you help me",
+    "who are you", "how can you help",
 ]
 ABOUT_BOT_REPLY = ("I'm the University of Baguio clinic health assistant. I can answer questions "
                    "about the clinic, like its hours and services, and give general health "
@@ -136,6 +143,7 @@ SOURCE_DISPLAY_NAMES = {
     "self_care.pdf": "WHO SEARO: Self Care for Health (handbook for community health workers)",
     "healthy-living.pdf": "WHO SEARO: Laying the Foundation for Healthy Living",
     "Know-your-medicines-Article_copy.pdf": "FDA: Medicines in My Home, Know Your Medicines for Colds, Fever, and Pain",
+    "Know-your-medicines-Article_copy (1).pdf": "FDA: Medicines in My Home, Know Your Medicines for Colds, Fever, and Pain",
     "Medicines-in-My-Home--Information-for-Students.pdf": "FDA: Medicines in My Home, Information for Students",
     "Medicines-in-My-Home--Information-for-Students-on-the-Safe-Use-of-Over-the-Counter-Medicines_copy.pdf": "FDA: Medicines in My Home, Information for Students",
     "9789241513081-eng_copy.pdf": "WHO/ICRC: Basic Emergency Care (2018)",
@@ -193,17 +201,19 @@ answer_prompt_template = ChatPromptTemplate.from_messages([
                "1. NEVER ask the student any questions. Do not write a question mark. Only give "
                "information and advice. "
                "2. If the student describes a symptom, give up to 3 simple things they can do "
-               "right now. Use the tips in the information. Do not make up other tips. If the "
-               "information has no self-care tips for that symptom, reply exactly: 'Sorry, I "
-               "don't have that information. Please contact the clinic.' "
+               "right now. Use ONLY the tips written in the information. Do not make up other "
+               "tips. If the information has no self-care tips for that symptom, reply exactly: "
+               "'Sorry, I don't have that information. Please contact the clinic.' "
                "3. You may suggest a common over-the-counter medicine for the symptom, such as "
                "paracetamol for pain or fever. Use medicines named in the information when you "
                "can. Always say to follow the instructions on the label, and to ask the clinic "
                "first if they are pregnant, giving it to a child, or already taking other "
                "medicines. Never give amounts or doses. "
                "4. You may say that the symptom could be caused by one or two things, but only "
-               "things named in the information. Say 'it could be' or 'it might be', never say "
-               "the student has it, and say it is best not to self-diagnose. "
+               "things named in the information that fit the symptom the student described. Say "
+               "'it could be' or 'it might be', never say the student has it, and say it is best "
+               "not to self-diagnose. If the student asks about causes, look at the symptom in "
+               "their earlier messages, and never talk about an unrelated disease. "
                "5. Only talk about what the student actually said. Never assume an injury, "
                "illness or symptom they did not mention. "
                "6. For herbal and home remedies, describe them only as general information and "
@@ -240,6 +250,14 @@ def should_add_sympathy(answer_start_text):
     return True
 
 
+def find_previous_question(chat_history):
+    earlier_questions = [message_text for role, message_text in chat_history if role == "human"]
+    for earlier_question in reversed(earlier_questions):
+        if any(symptom_word in earlier_question.lower() for symptom_word in SYMPTOM_WORDS):
+            return earlier_question
+    return earlier_questions[-1] if earlier_questions else ""
+
+
 def stream_answer_to_question(question, chat_history):
     question_in_lowercase = question.lower()
     cleaned_question = question_in_lowercase.strip(" !.?")
@@ -259,7 +277,9 @@ def stream_answer_to_question(question, chat_history):
     if cleaned_question in FAREWELL_WORDS:
         yield FAREWELL_REPLY
         return
-    if any(about_phrase in question_in_lowercase for about_phrase in ABOUT_BOT_PHRASES):
+    if len(question.split()) <= 6 and any(
+        about_phrase in question_in_lowercase for about_phrase in ABOUT_BOT_PHRASES
+    ):
         yield ABOUT_BOT_REPLY
         return
     if any(visit_phrase in question_in_lowercase for visit_phrase in VISIT_CLINIC_PHRASES):
@@ -274,25 +294,38 @@ def stream_answer_to_question(question, chat_history):
         yield ASK_PERMISSION_REPLY
         return
 
-    symptom_mentioned = any(symptom_word in question_in_lowercase for symptom_word in SYMPTOM_WORDS)
+    question_has_symptom = any(symptom_word in question_in_lowercase for symptom_word in SYMPTOM_WORDS)
+    symptom_mentioned = question_has_symptom
 
-    search_text = question
-    is_follow_up_question = (
-        len(question.split()) < 4
-        or any(follow_up_phrase in question_in_lowercase for follow_up_phrase in FOLLOW_UP_PHRASES)
-    )
-    if is_follow_up_question and chat_history:
-        previous_user_question = chat_history[-2][1]
-        search_text = previous_user_question + " " + question
-        if any(symptom_word in previous_user_question.lower() for symptom_word in SYMPTOM_WORDS):
+    question_without_filler = question_in_lowercase
+    for follow_up_phrase in sorted(FOLLOW_UP_PHRASES, key=len, reverse=True):
+        question_without_filler = question_without_filler.replace(follow_up_phrase, "")
+    question_without_filler = question_without_filler.strip(" ?!.,")
+
+    is_only_follow_up = question_without_filler == ""
+    is_short_question = len(question.split()) < 4
+    search_text = question if is_only_follow_up else question_without_filler
+
+    if chat_history and not question_has_symptom and (is_only_follow_up or is_short_question):
+        previous_question = find_previous_question(chat_history)
+        search_text = previous_question + " " + search_text
+        if any(symptom_word in previous_question.lower() for symptom_word in SYMPTOM_WORDS):
             symptom_mentioned = True
-    if symptom_mentioned:
-        search_text += SELF_CARE_SEARCH_ADDITION
 
     search_results_with_distance = vector_store.similarity_search_with_score(
         search_text, k=NUMBER_OF_CHUNKS_TO_FETCH
     )
     if symptom_mentioned:
+        self_care_results = vector_store.similarity_search_with_score(
+            search_text + SELF_CARE_SEARCH_ADDITION, k=NUMBER_OF_CHUNKS_TO_FETCH
+        )
+        already_found_texts = {result[0].page_content for result in search_results_with_distance}
+        search_results_with_distance += [
+            result for result in self_care_results
+            if result[0].page_content not in already_found_texts
+        ]
+        search_results_with_distance.sort(key=lambda result: result[1])
+
         search_results_with_distance = [
             (retrieved_document, chunk_distance)
             for retrieved_document, chunk_distance in search_results_with_distance
@@ -319,7 +352,7 @@ def stream_answer_to_question(question, chat_history):
     ]
     if not retrieved_documents:
         if symptom_mentioned:
-            yield NO_INFORMATION_REPLY + CLINIC_VISIT_REMINDER
+            yield NO_INFORMATION_REPLY + NO_INFORMATION_CLINIC_REMINDER
         else:
             yield OUT_OF_SCOPE_REPLY
         return
@@ -328,6 +361,7 @@ def stream_answer_to_question(question, chat_history):
         retrieved_document.page_content for retrieved_document in retrieved_documents
     )
 
+    # We hold back the first few characters so we can see how the model starts its answer.
     full_answer_text = ""
     held_back_text = ""
     answer_has_started = False
@@ -341,18 +375,21 @@ def stream_answer_to_question(question, chat_history):
         held_back_text += answer_text_piece
         if len(held_back_text) >= 40:
             answer_has_started = True
-            if symptom_mentioned and should_add_sympathy(held_back_text):
+            if question_has_symptom and should_add_sympathy(held_back_text):
                 yield random.choice(SYMPATHY_REPLIES)
             yield held_back_text
     if not answer_has_started:
-        if symptom_mentioned and should_add_sympathy(held_back_text):
+        if question_has_symptom and should_add_sympathy(held_back_text):
             yield random.choice(SYMPATHY_REPLIES)
         yield held_back_text
 
     answer_has_no_information = full_answer_text.strip().lower().startswith(NO_INFORMATION_START)
 
     if symptom_mentioned:
-        yield CLINIC_VISIT_REMINDER
+        if answer_has_no_information:
+            yield NO_INFORMATION_CLINIC_REMINDER
+        else:
+            yield CLINIC_VISIT_REMINDER
     if len(question.split()) > 2 and not answer_has_no_information:
         source_titles = set()
         for retrieved_document in retrieved_documents:
@@ -378,6 +415,7 @@ if __name__ == "__main__":
 
         answer_for_history = full_answer_text.split("\n\nSources:")[0]
         answer_for_history = answer_for_history.replace(CLINIC_VISIT_REMINDER, "")
+        answer_for_history = answer_for_history.replace(NO_INFORMATION_CLINIC_REMINDER, "")
         for sympathy_reply in SYMPATHY_REPLIES:
             answer_for_history = answer_for_history.replace(sympathy_reply, "")
         chat_history.append(("human", user_question))
