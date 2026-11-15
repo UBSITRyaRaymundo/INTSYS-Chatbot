@@ -1,5 +1,6 @@
 import os
 import random
+import re
 from langchain_community.document_loaders import DirectoryLoader, TextLoader, PyPDFLoader
 from langchain_text_splitters import RecursiveCharacterTextSplitter
 from langchain_ollama import OllamaEmbeddings, ChatOllama
@@ -134,7 +135,7 @@ VISIT_CLINIC_PHRASES = [
     "can i visit the clinic", "can i consult", "can i see a doctor", "i want to consult",
     "i want to see a doctor",
 ]
-VISIT_CLINIC_REPLY = ("Yes, you can visit the University of Baguio Medical-Dental Clinic. "
+VISIT_CLINIC_REPLY = ("You can visit the University of Baguio Medical-Dental Clinic. "
                       "Consultation is available Monday to Friday, 8:00 AM to 5:00 PM. "
                       "You can also call the clinic at (074) 442-3071.")
 
@@ -155,6 +156,7 @@ SOURCE_DISPLAY_NAMES = {
     "who-quitting-toolkit.pdf": "WHO: Quitting Toolkit (2021)",
     "9789240003910-eng.pdf": "WHO: Doing What Matters in Times of Stress (2020)",
     "fact_sheets.md": "WHO: Health Fact Sheets (A–Z)",
+    "14.DavidWerner-WhereThereIsNoDoctor.pdf": "Where There is No Doctor by David Werner",
 }
 
 def build_or_load_vector_store(embedding_model):
@@ -256,7 +258,6 @@ def find_previous_question(chat_history):
         if any(symptom_word in earlier_question.lower() for symptom_word in SYMPTOM_WORDS):
             return earlier_question
     return earlier_questions[-1] if earlier_questions else ""
-
 
 def stream_answer_to_question(question, chat_history):
     question_in_lowercase = question.lower()
@@ -397,6 +398,22 @@ def stream_answer_to_question(question, chat_history):
         yield "\n\nSources: " + ", ".join(sorted(source_titles))
 
 
+def stream_answer_to_message(message, chat_history):
+    message_without_prefix = re.sub(r"(?i)^\s*(question:\s*)+", "", message).strip()
+    message_parts = re.split(r"(?<=\?)\s+", message_without_prefix)
+    questions = [message_part.strip() for message_part in message_parts if message_part.strip()]
+
+    if len(questions) <= 1:
+        yield from stream_answer_to_question(message_without_prefix, chat_history)
+        return
+
+    for question_number, single_question in enumerate(questions[:3], start=1):
+        if question_number > 1:
+            yield "\n\n"
+        yield f"{question_number}. "
+        yield from stream_answer_to_question(single_question, chat_history)
+
+
 if __name__ == "__main__":
     print("Chunks stored:", len(vector_store.get()["ids"]))
     print("Type your question. Type 'quit' to stop.")
@@ -407,7 +424,7 @@ if __name__ == "__main__":
             break
         print("Bot: ", end="")
         full_answer_text = ""
-        for answer_text_piece in stream_answer_to_question(user_question, chat_history):
+        for answer_text_piece in stream_answer_to_message(user_question, chat_history):
             print(answer_text_piece, end="", flush=True)
             full_answer_text += answer_text_piece
         print()
@@ -420,3 +437,4 @@ if __name__ == "__main__":
         chat_history.append(("human", user_question))
         chat_history.append(("ai", answer_for_history.strip()))
         chat_history = chat_history[-6:]
+

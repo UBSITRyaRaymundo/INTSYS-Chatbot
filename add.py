@@ -1,4 +1,6 @@
 import os
+import chromadb
+
 from langchain_community.document_loaders import PyPDFLoader
 from langchain_community.document_loaders import TextLoader, PyPDFLoader
 from langchain_text_splitters import RecursiveCharacterTextSplitter
@@ -36,3 +38,15 @@ for batch_start_position in range(0, len(new_text_chunks), NUMBER_OF_CHUNKS_PER_
     vector_store.add_documents(new_text_chunks[batch_start_position:batch_end_position])
     print("Embedded", min(batch_end_position, len(new_text_chunks)), "of", len(new_text_chunks))
 print("Done.")
+
+
+client = chromadb.PersistentClient(path="chroma_db")
+
+collections = client.list_collections()
+
+if not collections:
+    print("No collections found.")
+else:
+    for col in collections:
+        print(f"Collection Name: '{col.name}' | Total Chunks: {col.count()}")
+
