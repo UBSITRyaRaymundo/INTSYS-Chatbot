@@ -361,7 +361,6 @@ def stream_answer_to_question(question, chat_history):
         retrieved_document.page_content for retrieved_document in retrieved_documents
     )
 
-    # We hold back the first few characters so we can see how the model starts its answer.
     full_answer_text = ""
     held_back_text = ""
     answer_has_started = False
