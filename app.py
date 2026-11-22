@@ -1,144 +1,133 @@
-import streamlit as st
+import os
+import uuid
+import json
+import threading
 import traceback
 
-st.set_page_config(
-    page_title="UB Health Chatbot",
-    page_icon="🩺",
-    layout="wide",
-    initial_sidebar_state="collapsed",
-)
+from flask import Flask, request, session, jsonify, Response, stream_with_context, render_template_string
+import rag
 
-#SESSION STATE
+app = Flask(__name__)
+app.secret_key = os.environ.get("FLASK_SECRET_KEY", "ub-health-assistant-development-key")
 
-if "dark_mode" not in st.session_state:
-    st.session_state.dark_mode = False
+chat_sessions = {}
+chat_lock = threading.Lock()
 
-if "messages" not in st.session_state:
-    st.session_state.messages = []
+HTML_PAGE = r"""
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>UB Health Chatbot</title>
 
-if "chat_history" not in st.session_state:
-    st.session_state.chat_history = []
-
-if "pending_prompt" not in st.session_state:
-    st.session_state.pending_prompt = None
-
-dark = st.session_state.dark_mode
-
-#THEME COLORS
-
-if dark:
-    page = "#17191D"
-    surface = "#22262C"
-    text = "#F1F3F5"
-    muted = "#B4BDC7"
-    line = "#3A414A"
-    user_bg = "#30262A"
-    assistant_bg = "#22262C"
-    input_bg = "#22262C"
-    accent_soft = "#43272E"
-    source_bg = "#292F36"
-    header_bg = "rgba(23,25,29,.96)"
-else:
-    page = "#F6F7F8"
-    surface = "#FFFFFF"
-    text = "#25282D"
-    muted = "#68717B"
-    line = "#E1E4E8"
-    user_bg = "#F7ECEE"
-    assistant_bg = "#FFFFFF"
-    input_bg = "#FFFFFF"
-    accent_soft = "#FCECEF"
-    source_bg = "#F3F5F6"
-    header_bg = "rgba(246,247,248,.96)"
-
-#CSS
-st.markdown(f"""
 <style>
-:root {{
-    color-scheme: {"dark" if dark else "light"};
-    --page: {page};
-    --surface: {surface};
-    --ink: {text};
-    --muted: {muted};
-    --line: {line};
+:root {
+    color-scheme: light;
+    --page: #F6F7F8;
+    --surface: #FFFFFF;
+    --ink: #25282D;
+    --muted: #68717B;
+    --line: #E1E4E8;
     --accent: #C8102E;
-    --accent-soft: {accent_soft};
-    --user-bg: {user_bg};
-    --assistant-bg: {assistant_bg};
-    --input-bg: {input_bg};
-    --source-bg: {source_bg};
-}}
+    --accent-soft: #FCECEF;
+    --user-bg: #F7ECEE;
+    --assistant-bg: #FFFFFF;
+    --input-bg: #FFFFFF;
+    --source-bg: #F3F5F6;
+}
 
-html, body,
-[data-testid="stAppViewContainer"],
-.stApp {{
-    background: var(--page) !important;
-    color: var(--ink) !important;
-}}
+body.dark {
+    color-scheme: dark;
+    --page: #17191D;
+    --surface: #22262C;
+    --ink: #F1F3F5;
+    --muted: #B4BDC7;
+    --line: #3A414A;
+    --accent-soft: #43272E;
+    --user-bg: #30262A;
+    --assistant-bg: #22262C;
+    --input-bg: #22262C;
+    --source-bg: #292F36;
+}
 
-.stApp p,
-.stApp h1,
-.stApp h2,
-.stApp h3,
-.stApp strong,
-.stApp label,
-.stApp [data-testid="stMarkdownContainer"] {{
+* {
+    box-sizing: border-box;
+}
+
+html, body {
+    margin: 0;
+    min-height: 100%;
+    background: var(--page);
     color: var(--ink);
-}}
+    font-family: Arial, Helvetica, sans-serif;
+}
 
-[data-testid="stHeader"] {{
-    background: {header_bg} !important;
-}}
+body {
+    min-height: 100vh;
+    transition: background .2s, color .2s;
+}
 
-[data-testid="stSidebar"],
-[data-testid="stSidebarCollapsedControl"] {{
-    display: none !important;
-}}
+.main-container {
+    width: 100%;
+    max-width: 1200px;
+    min-height: 100vh;
+    margin: auto;
+    padding: 20px 35px 12px;
+    display: flex;
+    flex-direction: column;
+}
 
-.st-key-dark_mode,
-[data-testid="stToggle"] {{
-    position: fixed !important;
-    top: 12px !important;
-    right: 190px !important;
-    left: auto !important;
-    bottom: auto !important;
-    width: auto !important;
-    z-index: 1000000;
-    background: transparent;
-    padding: 4px 8px;
-}}
+.top-header {
+    position: relative;
+    padding: 15px 0 20px;
+    border-bottom: 1px solid var(--line);
+}
 
-.ub-wordmark {{
+.ub-wordmark {
     text-align: center;
-}}
+}
 
-.ub-wordmark-main {{
-    color: var(--ink) !important;
+.ub-wordmark-main {
+    color: var(--ink);
     font-size: 40px;
     font-weight: 800;
     letter-spacing: .06em;
     line-height: 1.15;
-}}
+}
 
-.ub-wordmark-sub {{
-    color: var(--muted) !important;
+.ub-wordmark-sub {
+    color: var(--muted);
     font-size: 15px;
     letter-spacing: .14em;
     margin-top: 8px;
     text-transform: uppercase;
-}}
+}
 
-.header-rule {{
-    border-bottom: 1px solid var(--line);
-    margin: 14px 0 6px;
-}}
+.theme-button {
+    position: fixed;
+    top: 12px;
+    right: 20px;
+    z-index: 1000;
+    padding: 8px 13px;
+    border: 1px solid var(--line);
+    border-radius: 7px;
+    background: var(--surface);
+    color: var(--ink);
+    cursor: pointer;
+    font-size: 12px;
+}
 
-.welcome {{
+.theme-button:hover {
+    border-color: var(--accent);
+}
+
+.welcome {
     text-align: center;
     padding: 26px 10px 14px;
-}}
+}
 
-.welcome-icon {{
+.welcome-icon {
     display: inline-flex;
     width: 48px;
     height: 48px;
@@ -146,348 +135,778 @@ html, body,
     justify-content: center;
     border-radius: 14px;
     background: var(--accent-soft);
-    color: #C8102E !important;
+    color: #C8102E;
     font-size: 23px;
     margin-bottom: 12px;
-}}
+}
 
-.welcome-title {{
-    color: var(--ink) !important;
+.welcome-title {
+    color: var(--ink);
     font-size: 21px;
     font-weight: 700;
-}}
+}
 
-.welcome-copy {{
-    color: var(--muted) !important;
+.welcome-copy {
+    color: var(--muted);
     font-size: 12px;
     margin-top: 6px;
-}}
+}
 
-.suggestion-label {{
-    color: var(--muted) !important;
+.suggestion-label {
+    color: var(--muted);
     font-size: 10px;
     font-weight: 800;
     letter-spacing: .1em;
     margin: 15px 0 8px;
-}}
+}
 
-.stButton > button {{
+.suggestions {
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    gap: 12px;
+    margin-top: 12px;
+}
+
+.suggestion-button {
     min-height: 46px;
     white-space: normal;
     text-align: left;
-    background: var(--surface) !important;
-    color: var(--ink) !important;
-    border: 1px solid var(--line) !important;
-    border-radius: 8px !important;
+    background: var(--surface);
+    color: var(--ink);
+    border: 1px solid var(--line);
+    border-radius: 8px;
+    padding: 12px;
     font-size: 12px;
     font-weight: 600;
-}}
+    cursor: pointer;
+}
 
-.stButton > button:hover {{
-    border-color: #C8102E !important;
-    background: var(--accent-soft) !important;
-}}
+.suggestion-button:hover {
+    border-color: #C8102E;
+    background: var(--accent-soft);
+}
 
-div[data-testid="stChatMessage"] {{
-    background: var(--assistant-bg) !important;
-    color: var(--ink) !important;
-    border: 1px solid var(--line) !important;
-    border-radius: 11px !important;
-    padding: 14px 16px !important;
-    margin-bottom: 11px !important;
-}}
+.chat-area {
+    flex: 1;
+    padding: 12px 0 24px;
+}
 
-div[data-testid="stChatMessage"] * {{
-    color: var(--ink) !important;
-}}
+.message {
+    border: 1px solid var(--line);
+    border-radius: 11px;
+    padding: 14px 16px;
+    margin-bottom: 11px;
+    background: var(--assistant-bg);
+    color: var(--ink);
+    overflow-wrap: anywhere;
+}
 
-div[data-testid="stChatMessage"]:has([data-testid="chatAvatarIcon-user"]) {{
-    background: var(--user-bg) !important;
-    border-color: {"#65434B" if dark else "#EBD3D7"} !important;
-}}
+.message.user {
+    background: var(--user-bg);
+    border-color: #EBD3D7;
+    margin-left: auto;
+    max-width: 85%;
+}
 
-[data-testid="stChatInput"],
-[data-testid="stChatInput"] > div,
-[data-testid="stChatInput"] form,
-[data-testid="stChatInput"] div[data-baseweb="textarea"],
-[data-testid="stChatInput"] div[data-baseweb="base-input"] {{
-    background: var(--input-bg) !important;
-    background-color: var(--input-bg) !important;
-    border-radius: 11px !important;
-}}
+body.dark .message.user {
+    border-color: #65434B;
+}
 
-[data-testid="stChatInput"] {{
-    border: 1px solid var(--line) !important;
-}}
+.message.assistant {
+    max-width: 100%;
+}
 
-[data-testid="stChatInput"] textarea {{
-    background: var(--input-bg) !important;
-    color: var(--ink) !important;
-    -webkit-text-fill-color: var(--ink) !important;
-    caret-color: #C8102E !important;
-}}
-
-[data-testid="stChatInput"] textarea::placeholder {{
-    color: var(--muted) !important;
-    -webkit-text-fill-color: var(--muted) !important;
-    opacity: 1 !important;
-}}
-
-[data-testid="stChatInput"] button {{
-    color: #FFFFFF !important;
-    background: #C8102E !important;
-    border-radius: 8px !important;
-}}
-
-[data-testid="stBottom"],
-[data-testid="stBottom"] > div,
-[data-testid="stBottom"] > div > div,
-[data-testid="stBottomBlockContainer"],
-[data-testid="stBottomBlockContainer"] > div,
-[data-testid="stBottomBlockContainer"] > div > div,
-.stBottom,
-.stBottomBlockContainer {{
-    background: var(--page) !important;
-    background-color: var(--page) !important;
-    background-image: none !important;
-}}
-
-[data-testid="stBottomBlockContainer"]::after {{
-    content: "UB Health Chatbot can make mistakes. Please check with the University of Baguio Medical-Dental Clinic.";
-    display: block;
-    text-align: center;
-    color: var(--muted) !important;
+.message-role {
+    color: #C8102E;
     font-size: 11px;
-    padding: 8px 0 4px;
-    background: var(--page) !important;
-}}
+    font-weight: 700;
+    margin-bottom: 7px;
+}
 
-.source-panel {{
+.message-content {
+    color: var(--ink);
+    font-size: 14px;
+    line-height: 1.6;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+}
+
+.source-panel {
     background: var(--source-bg);
     border: 1px solid var(--line);
     border-radius: 7px;
     padding: 9px 12px;
     margin-top: 9px;
-    color: var(--muted) !important;
+    color: var(--muted);
     font-size: 11px;
     line-height: 1.5;
-}}
+}
 
-.source-panel strong {{
-    color: var(--ink) !important;
-}}
+.source-panel strong {
+    color: var(--ink);
+}
 
-.typing-dots {{
+.typing-dots {
     display: flex;
     gap: 5px;
     padding: 10px 0;
-}}
+}
 
-.typing-dots span {{
+.typing-dots span {
     width: 8px;
     height: 8px;
     border-radius: 50%;
     background: var(--muted);
     animation: typing-bounce 1.2s infinite ease-in-out;
-}}
+}
 
-.typing-dots span:nth-child(2) {{
+.typing-dots span:nth-child(2) {
     animation-delay: .2s;
-}}
+}
 
-.typing-dots span:nth-child(3) {{
+.typing-dots span:nth-child(3) {
     animation-delay: .4s;
-}}
+}
 
-@keyframes typing-bounce {{
-    0%, 60%, 100% {{ opacity: .3; transform: translateY(0); }}
-    30% {{ opacity: 1; transform: translateY(-4px); }}
-}}
+@keyframes typing-bounce {
+    0%, 60%, 100% {
+        opacity: .3;
+        transform: translateY(0);
+    }
+    30% {
+        opacity: 1;
+        transform: translateY(-4px);
+    }
+}
 
-@media(max-width:700px) {{
-    .ub-wordmark-main {{ font-size: 26px; }}
-    .welcome {{ padding-top: 14px; }}
-}}
+.chat-input-container {
+    position: sticky;
+    bottom: 0;
+    background: var(--page);
+    padding: 10px 0 0;
+}
+
+.chat-form {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 8px 12px;
+    border: 1px solid var(--line);
+    border-radius: 11px;
+    background: var(--input-bg);
+}
+
+.chat-form textarea {
+    flex: 1;
+    min-height: 42px;
+    max-height: 140px;
+    resize: vertical;
+    border: none;
+    outline: none;
+    background: transparent;
+    color: var(--ink);
+    font-family: inherit;
+    font-size: 14px;
+    padding: 12px 5px;
+    caret-color: #C8102E;
+}
+
+.chat-form textarea::placeholder {
+    color: var(--muted);
+    opacity: 1;
+}
+
+.send-button {
+    color: #FFFFFF;
+    background: #C8102E;
+    border: none;
+    border-radius: 8px;
+    padding: 12px 20px;
+    cursor: pointer;
+    font-weight: 600;
+}
+
+.send-button:disabled {
+    opacity: .5;
+    cursor: wait;
+}
+
+.footer {
+    text-align: center;
+    color: var(--muted);
+    font-size: 11px;
+    padding: 8px 0 4px;
+    background: var(--page);
+}
+
+@media(max-width: 700px) {
+    .main-container {
+        padding: 12px;
+    }
+
+    .ub-wordmark-main {
+        font-size: 26px;
+    }
+
+    .ub-wordmark-sub {
+        font-size: 10px;
+    }
+
+    .welcome {
+        padding-top: 14px;
+    }
+
+    .suggestions {
+        grid-template-columns: 1fr;
+    }
+
+    .theme-button {
+        right: 12px;
+        top: 12px;
+    }
+
+    .top-header {
+        padding-top: 55px;
+    }
+
+    .message.user {
+        max-width: 95%;
+    }
+}
 </style>
-""", unsafe_allow_html=True)
+</head>
 
+<body class="{{ 'dark' if dark_mode else '' }}">
 
-#BACKEND
+<button class="theme-button" id="themeButton">
+    {{ "Light mode" if dark_mode else "Dark mode" }}
+</button>
 
-@st.cache_resource(show_spinner="Connecting to the UB Health Chatbot...")
-def load_chatbot():
-    import rag
-    return rag
+<main class="main-container">
 
+    <header class="top-header">
+        <div class="ub-wordmark">
+            <div class="ub-wordmark-main">UNIVERSITY OF BAGUIO</div>
+            <div class="ub-wordmark-sub">
+                Medical-Dental Clinic Health Chatbot
+            </div>
+        </div>
+    </header>
 
-#HEADER
+    <section class="chat-area" id="chatArea">
 
-left_spacer_column, header_title_column, header_toggle_column = st.columns([1.5, 7, 1.5])
+        {% if not messages %}
+        <div class="welcome" id="welcome">
 
-with header_title_column:
-    st.markdown("""
-    <div class="ub-wordmark">
-        <div class="ub-wordmark-main">UNIVERSITY OF BAGUIO</div>
-        <div class="ub-wordmark-sub">Medical-Dental Clinic Health Chatbot</div>
+            <div class="welcome-icon">✚</div>
+
+            <div class="welcome-title">
+                How can we help?
+            </div>
+
+            <div class="welcome-copy">
+                Ask a health or clinic-related question.
+            </div>
+
+            <div class="suggestion-label">
+                SUGGESTED QUESTIONS
+            </div>
+
+            <div class="suggestions">
+                <button class="suggestion-button" type="button">
+                    Clinic hours
+                </button>
+
+                <button class="suggestion-button" type="button">
+                    What should I do if I have a fever?
+                </button>
+
+                <button class="suggestion-button" type="button">
+                    Healthy lifestyle tips
+                </button>
+            </div>
+
+        </div>
+        {% endif %}
+
+        {% for message in messages %}
+
+        <article class="message {{ message.role }}">
+
+            <div class="message-role">
+                {{ "You" if message.role == "user" else "UB Health Assistant" }}
+            </div>
+
+            <div class="message-content">{{ message.content }}</div>
+
+        </article>
+
+        {% endfor %}
+
+    </section>
+
+    <div class="chat-input-container">
+
+        <form class="chat-form" id="chatForm">
+
+            <textarea
+                id="messageInput"
+                placeholder="Ask UB Health Chatbot..."
+                rows="1"
+                required
+            ></textarea>
+
+            <button class="send-button" id="sendButton" type="submit">
+                Send
+            </button>
+
+        </form>
+
+        <footer class="footer">
+            UB Health Chatbot can make mistakes. Please check with the University of Baguio Medical-Dental Clinic.
+        </footer>
+
     </div>
-    """, unsafe_allow_html=True)
 
-st.toggle("Dark mode", key="dark_mode")
+</main>
 
-try:
-    rag = load_chatbot()
+<script>
+const chatArea = document.getElementById("chatArea");
+const chatForm = document.getElementById("chatForm");
+const messageInput = document.getElementById("messageInput");
+const sendButton = document.getElementById("sendButton");
 
-except Exception as exc:
+function addMessage(role, content) {
 
-    st.error(
-        "The assistant could not connect to Ollama or the knowledge base."
+    const welcome = document.getElementById("welcome");
+
+    if (welcome) {
+        welcome.remove();
+    }
+
+    const article = document.createElement("article");
+    article.className = "message " + role;
+
+    const roleLabel = document.createElement("div");
+    roleLabel.className = "message-role";
+    roleLabel.textContent = role === "user"
+        ? "You"
+        : "UB Health Assistant";
+
+    const messageContent = document.createElement("div");
+    messageContent.className = "message-content";
+    messageContent.textContent = content;
+
+    article.appendChild(roleLabel);
+    article.appendChild(messageContent);
+
+    chatArea.appendChild(article);
+
+    article.scrollIntoView({
+        behavior: "smooth",
+        block: "end"
+    });
+
+    return messageContent;
+}
+
+function addTypingIndicator() {
+
+    const article = document.createElement("article");
+    article.className = "message assistant";
+    article.id = "typingIndicator";
+
+    const roleLabel = document.createElement("div");
+    roleLabel.className = "message-role";
+    roleLabel.textContent = "UB Health Assistant";
+
+    const dots = document.createElement("div");
+    dots.className = "typing-dots";
+
+    for (let i = 0; i < 3; i++) {
+        const dot = document.createElement("span");
+        dots.appendChild(dot);
+    }
+
+    article.appendChild(roleLabel);
+    article.appendChild(dots);
+
+    chatArea.appendChild(article);
+
+    article.scrollIntoView({
+        behavior: "smooth",
+        block: "end"
+    });
+}
+
+messageInput.addEventListener("keydown", function(event) {
+    if (event.key === "Enter" && !event.shiftKey && !event.isComposing) {
+        event.preventDefault();
+
+        if (messageInput.value.trim() && !sendButton.disabled) {
+            chatForm.requestSubmit();
+        }
+    }
+});
+
+const chatObserver = new MutationObserver(function() {
+    window.scrollTo({
+        top: document.documentElement.scrollHeight,
+        behavior: "smooth"
+    });
+});
+
+chatObserver.observe(chatArea, {
+    childList: true,
+    subtree: true,
+    characterData: true
+});
+
+chatForm.addEventListener("submit", async function(event) {
+
+    event.preventDefault();
+
+    const prompt = messageInput.value.trim();
+
+    if (!prompt) {
+        return;
+    }
+
+    addMessage("user", prompt);
+
+    messageInput.value = "";
+    sendButton.disabled = true;
+
+    addTypingIndicator();
+
+    let assistantMessage = null;
+
+    try {
+
+        const response = await fetch("/chat", {
+            method: "POST",
+            headers: {
+                "Content-Type": "application/json"
+            },
+            body: JSON.stringify({
+                message: prompt
+            })
+        });
+
+        if (!response.ok || !response.body) {
+            throw new Error("Unable to connect to the health assistant.");
+        }
+
+        const reader = response.body.getReader();
+        const decoder = new TextDecoder();
+
+        let buffer = "";
+
+        while (true) {
+
+            const result = await reader.read();
+
+            if (result.done) {
+                break;
+            }
+
+            buffer += decoder.decode(result.value, {
+                stream: true
+            });
+
+            const events = buffer.split("\n\n");
+
+            buffer = events.pop();
+
+            for (const eventText of events) {
+
+                const line = eventText
+                    .split("\n")
+                    .find(item => item.startsWith("data: "));
+
+                if (!line) {
+                    continue;
+                }
+
+                const data = JSON.parse(line.substring(6));
+
+                if (data.type === "start") {
+
+                    const indicator = document.getElementById("typingIndicator");
+
+                    if (indicator) {
+                        indicator.remove();
+                    }
+
+                    assistantMessage = addMessage("assistant", "");
+                }
+
+                if (data.type === "chunk" && assistantMessage) {
+
+                    assistantMessage.textContent += data.text;
+
+                    chatArea.scrollTop = chatArea.scrollHeight;
+                }
+
+                if (data.type === "error") {
+
+                    const indicator = document.getElementById("typingIndicator");
+
+                    if (indicator) {
+                        indicator.remove();
+                    }
+
+                    if (!assistantMessage) {
+                        assistantMessage = addMessage("assistant", "");
+                    }
+
+                    assistantMessage.textContent = data.text;
+                }
+            }
+        }
+
+        const indicator = document.getElementById("typingIndicator");
+
+        if (indicator) {
+            indicator.remove();
+        }
+
+    } catch (error) {
+
+        const indicator = document.getElementById("typingIndicator");
+
+        if (indicator) {
+            indicator.remove();
+        }
+
+        if (!assistantMessage) {
+            assistantMessage = addMessage("assistant", "");
+        }
+
+        assistantMessage.textContent =
+            "I couldn't complete that request. Please try again or contact the clinic.";
+    }
+
+    sendButton.disabled = false;
+    messageInput.focus();
+
+});
+
+document.querySelectorAll(".suggestion-button").forEach(button => {
+
+    button.addEventListener("click", function() {
+
+        messageInput.value = this.textContent.trim();
+
+        chatForm.requestSubmit();
+
+    });
+
+});
+
+document.getElementById("themeButton").addEventListener("click", async function() {
+
+    const dark = !document.body.classList.contains("dark");
+
+    document.body.classList.toggle("dark", dark);
+
+    this.textContent = dark ? "Light mode" : "Dark mode";
+
+    await fetch("/theme", {
+        method: "POST",
+        headers: {
+            "Content-Type": "application/json"
+        },
+        body: JSON.stringify({
+            dark_mode: dark
+        })
+    });
+
+});
+
+</script>
+
+</body>
+</html>
+"""
+
+
+def get_chat_session():
+
+    if "chat_id" not in session:
+        session["chat_id"] = str(uuid.uuid4())
+
+    chat_id = session["chat_id"]
+
+    with chat_lock:
+        if chat_id not in chat_sessions:
+            chat_sessions[chat_id] = {
+                "messages": [],
+                "chat_history": []
+            }
+
+    return chat_id
+
+
+@app.route("/", methods=["GET"])
+def home():
+
+    chat_id = get_chat_session()
+
+    with chat_lock:
+        messages = list(chat_sessions[chat_id]["messages"])
+
+    return render_template_string(
+        HTML_PAGE,
+        messages=messages,
+        dark_mode=session.get("dark_mode", False)
     )
 
-    with st.expander("Technical details"):
-        st.code(
-            "".join(
-                traceback.format_exception(
-                    type(exc), exc, exc.__traceback__
-                )
-            )
-        )
 
-    st.stop()
+@app.route("/theme", methods=["POST"])
+def change_theme():
 
+    data = request.get_json(silent=True) or {}
 
-#WELCOME SCREEN
+    session["dark_mode"] = bool(data.get("dark_mode", False))
 
-if not st.session_state.messages:
-
-    st.markdown("""
-    <div class="welcome">
-        <div class="welcome-icon">✚</div>
-        <div class="welcome-title">How can we help?</div>
-        <div class="welcome-copy">
-            Ask a health or clinic-related question.
-        </div>
-    </div>
-
-    <div class="suggestion-label">
-        SUGGESTED QUESTIONS
-    </div>
-    """, unsafe_allow_html=True)
-
-    suggestions = [
-        "Clinic hours",
-        "What should I do if I have a fever?",
-        "Healthy lifestyle tips",
-    ]
-
-    cols = st.columns(3)
-
-    for col, question in zip(cols, suggestions):
-        with col:
-            if st.button(question, use_container_width=True):
-                st.session_state.pending_prompt = question
-                st.rerun()
-
-
-#MESSAGE DISPLAY
-
-def render_message(message):
-
-    with st.chat_message(message["role"]):
-        st.markdown(message["content"])
-
-
-for saved_message in st.session_state.messages:
-    render_message(saved_message)
-
-
-#CHAT PROCESSING
-
-prompt = st.chat_input("Ask UB Health Chatbot...")
-
-if prompt is None and st.session_state.pending_prompt:
-    prompt = st.session_state.pending_prompt
-    st.session_state.pending_prompt = None
-
-
-if prompt:
-
-    st.session_state.messages.append({
-        "role": "user",
-        "content": prompt
+    return jsonify({
+        "success": True,
+        "dark_mode": session["dark_mode"]
     })
 
-    with st.chat_message("user"):
-        st.markdown(prompt)
 
-    with st.chat_message("assistant"):
+@app.route("/new-chat", methods=["POST"])
+def new_chat():
 
-        loading_placeholder = st.empty()
-        loading_placeholder.markdown(
-            '<div class="typing-dots"><span></span><span></span><span></span></div>',
-            unsafe_allow_html=True
-        )
+    chat_id = get_chat_session()
 
-        def stream_answer_and_hide_loading():
-            for answer_text_piece in rag.stream_answer_to_question(
-                prompt,
-                st.session_state.chat_history
-            ):
-                if answer_text_piece.startswith("\n\nSources: "):
-                    continue
+    with chat_lock:
+        chat_sessions[chat_id] = {
+            "messages": [],
+            "chat_history": []
+        }
 
-                loading_placeholder.empty()
-                yield answer_text_piece
+    return jsonify({
+        "success": True
+    })
 
-        try:
-            response = st.write_stream(stream_answer_and_hide_loading())
 
-        except Exception as exc:
+@app.route("/chat", methods=["POST"])
+def chat():
 
-            response = (
-                "I couldn't complete that request. "
-                "Please try again or contact the clinic."
-            )
+    data = request.get_json(silent=True) or {}
 
-            st.error(response)
+    prompt = data.get("message", "").strip()
 
-            with st.expander("Technical details"):
-                st.code(str(exc))
+    if not prompt:
+        return jsonify({
+            "error": "Please enter a question."
+        }), 400
 
-        loading_placeholder.empty()
+    chat_id = get_chat_session()
 
-        if response is None:
-            response = ""
+    with chat_lock:
+        history = list(chat_sessions[chat_id]["chat_history"])
 
-        st.session_state.messages.append({
-            "role": "assistant",
-            "content": response
+        chat_sessions[chat_id]["messages"].append({
+            "role": "user",
+            "content": prompt
         })
 
-    # Preserve the existing RAG conversation handling.
-    answer_for_history = response.split(
-        "\n\nSources:"
-    )[0]
+    def generate_answer():
 
-    answer_for_history = answer_for_history.replace(
-        rag.CLINIC_VISIT_REMINDER, ""
+        full_response = ""
+        started = False
+
+        try:
+
+            for answer_piece in rag.stream_answer_to_message(
+                prompt,
+                history
+            ):
+
+                if not answer_piece:
+                    continue
+
+                if not started:
+                    started = True
+                    yield "data: " + json.dumps({
+                        "type": "start"
+                    }) + "\n\n"
+
+                full_response += answer_piece
+
+                yield "data: " + json.dumps({
+                    "type": "chunk",
+                    "text": answer_piece
+                }) + "\n\n"
+
+            answer_for_history = full_response.split(
+                "\n\nSources:"
+            )[0]
+
+            if rag.INJECTION_REPLY in full_response:
+                return
+
+            with chat_lock:
+                current_session = chat_sessions.get(chat_id)
+
+                if current_session is not None:
+                    current_session["messages"].append({
+                        "role": "assistant",
+                        "content": full_response
+                    })
+
+                    current_session["chat_history"].extend([
+                        ("human", prompt),
+                        ("ai", answer_for_history.strip())
+                    ])
+
+                    current_session["chat_history"] = (
+                        current_session["chat_history"][
+                            -rag.NUMBER_OF_HISTORY_MESSAGES_TO_KEEP:
+                        ]
+                    )
+
+            yield "data: " + json.dumps({
+                "type": "done"
+            }) + "\n\n"
+
+        except Exception:
+
+            app.logger.error(traceback.format_exc())
+
+            yield "data: " + json.dumps({
+                "type": "error",
+                "text": "I couldn't complete that request. Please try again or contact the clinic."
+            }) + "\n\n"
+
+    return Response(
+        stream_with_context(generate_answer()),
+        content_type="text/event-stream; charset=utf-8",
+        headers={
+            "Cache-Control": "no-cache",
+            "X-Accel-Buffering": "no"
+        }
     )
 
-    answer_for_history = answer_for_history.replace(
-        rag.NO_INFORMATION_CLINIC_REMINDER, ""
+
+@app.route("/health", methods=["GET"])
+def health():
+
+    return jsonify({
+        "status": "running",
+        "framework": "Flask",
+        "rag_loaded": True
+    })
+
+
+if __name__ == "__main__":
+
+    app.run(
+        host="127.0.0.1",
+        port=5001,
+        debug=False,
+        threaded=True
     )
-
-    for sympathy_reply in rag.SYMPATHY_REPLIES:
-        answer_for_history = answer_for_history.replace(
-            sympathy_reply, ""
-        )
-
-    st.session_state.chat_history.extend([
-        ("human", prompt),
-        ("ai", answer_for_history.strip()),
-    ])
-
-    st.session_state.chat_history = (
-        st.session_state.chat_history[-6:]
-    )
-
-    st.rerun()

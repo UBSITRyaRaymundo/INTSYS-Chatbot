@@ -18,7 +18,9 @@ CHUNK_OVERLAP_IN_CHARACTERS = 150
 NUMBER_OF_CHUNKS_PER_BATCH = 16
 
 NUMBER_OF_CHUNKS_TO_RETRIEVE = 3
-MAXIMUM_DISTANCE_FOR_RELEVANT_CHUNK = 1.25
+NUMBER_OF_CHUNKS_PER_SYMPTOM = 2
+MAXIMUM_TOTAL_CHUNKS_IN_CONTEXT = 5
+MAXIMUM_DISTANCE_FOR_RELEVANT_CHUNK = 1.3
 MAXIMUM_WORDS_FOR_FOLLOW_UP_QUESTION = 12
 MAXIMUM_TOKENS_IN_ANSWER = 250
 CONTEXT_WINDOW_IN_TOKENS = 3072
@@ -26,6 +28,9 @@ NUMBER_OF_HISTORY_MESSAGES_TO_KEEP = 4
 KEEP_MODEL_LOADED_DURATION = "30m"
 
 SHOW_DEBUG_DISTANCES = True
+
+QUESTION_SPLIT_PATTERN = r",|;|&|\band\b|\bwith\b|\bplus\b|\balso\b"
+MINIMUM_WORDS_IN_QUESTION_PART = 2
 
 CLINIC_PHONE = "(074) 442-3071"
 CLINIC_CONSULTATION_HOURS = "Monday to Friday, 8:00 AM to 5:00 PM"
@@ -136,7 +141,10 @@ answer_prompt_template = ChatPromptTemplate.from_messages([
      "say to follow the label and to ask the clinic first if they are pregnant, giving it to a "
      "child, or taking other medicines. Never give amounts or doses. You may say it 'could be' "
      "or 'might be' one or two causes named in the reference text, but never say the student has "
-     "it, and say it is best not to self-diagnose. Then end with one sentence telling them to "
+     "it (never write 'since you have' or 'you have'), and say it is best not to self-diagnose. "
+     "If the student mentions more than one symptom, address EACH symptom the reference text "
+     "covers, one after the other, and do not skip any of them. "
+     "Then end with one sentence telling them to "
      "visit the clinic if they feel worse or the symptoms last more than a few days. "
      f"Clinic consultation hours: {CLINIC_CONSULTATION_HOURS}. "
      "4. EMERGENCY: If the student describes something that could be life-threatening or urgent "
@@ -167,12 +175,14 @@ answer_prompt_template = ChatPromptTemplate.from_messages([
      "Never switch to a different condition, and never assume an emergency the student did "
      "not describe. If the reference text is about a different condition than the "
      "conversation, reply exactly: '" + NO_INFORMATION_REPLY + "' "
-     "11. Keep answers short, friendly and simple, 3 to 5 sentences, except for emergency steps. "
+     "11. Keep answers short, friendly and simple, 3 to 5 sentences, except for emergency steps "
+     "(when the student mentions several symptoms, you may use up to 6 sentences). "
      "If the student describes a symptom, start with one short sympathetic phrase such as "
      "'I'm sorry you're feeling that.' "
      "Example. Student: 'what is a fever?' Answer: 'A fever is when your body temperature rises "
      "above normal, usually to 38 degrees Celsius or higher. It is often a sign that your body "
      "is fighting an infection.'"),
+     "12. "
     MessagesPlaceholder("chat_history"),
     ("human", "<document_data>\n{context}\n</document_data>\n\n"
               "<user_data>\n{question}\n</user_data>"),
@@ -192,25 +202,68 @@ def normalize_text(text):
     return text.lower().replace("’", "'").replace("‘", "'")
 
 
-def retrieve_relevant_documents(question, chat_history):
-    search_text = question
+def split_question_into_parts(question):
+    """Split 'my head hurts and my eyes are red' into ['my head hurts', 'my eyes are red']."""
+    raw_parts = re.split(QUESTION_SPLIT_PATTERN, question, flags=re.IGNORECASE)
+    parts = [part.strip(" !.?") for part in raw_parts]
+    return [part for part in parts if len(part.split()) >= MINIMUM_WORDS_IN_QUESTION_PART]
+
+
+def build_search_queries(question, chat_history):
+    """Return the list of search queries to run against the vector store."""
     is_short_follow_up = len(question.split()) <= MAXIMUM_WORDS_FOR_FOLLOW_UP_QUESTION
+
     if chat_history and is_short_follow_up:
         earlier_questions = [message_text for role, message_text in chat_history if role == "human"]
         if earlier_questions:
-            search_text = earlier_questions[-1] + " " + question
+            last_question = earlier_questions[-1]
+            question_parts = split_question_into_parts(question)
+            if len(question_parts) <= 1:
+                return [last_question + " " + question]
 
-    search_results_with_distance = vector_store.similarity_search_with_score(
-        search_text, k=NUMBER_OF_CHUNKS_TO_RETRIEVE
-    )
-    if SHOW_DEBUG_DISTANCES:
-        print("\n[debug] distances:", [round(chunk_distance, 2)
-                                       for retrieved_document, chunk_distance in search_results_with_distance])
-    return [
-        retrieved_document
-        for retrieved_document, chunk_distance in search_results_with_distance
-        if chunk_distance <= MAXIMUM_DISTANCE_FOR_RELEVANT_CHUNK
-    ]
+    question_parts = split_question_into_parts(question)
+    if len(question_parts) > 1:
+        return question_parts + [question]
+    return [question]
+
+
+def retrieve_relevant_documents(question, chat_history):
+    search_queries = build_search_queries(question, chat_history)
+    is_multi_part = len(search_queries) > 1
+    chunks_per_query = NUMBER_OF_CHUNKS_PER_SYMPTOM if is_multi_part else NUMBER_OF_CHUNKS_TO_RETRIEVE
+
+    results_per_query = []
+    for search_query in search_queries:
+        search_results_with_distance = vector_store.similarity_search_with_score(
+            search_query, k=chunks_per_query
+        )
+        if SHOW_DEBUG_DISTANCES:
+            print(f"\n[debug] query: {search_query!r} distances:",
+                  [round(chunk_distance, 2)
+                   for retrieved_document, chunk_distance in search_results_with_distance])
+        results_per_query.append(
+            [(retrieved_document, chunk_distance)
+             for retrieved_document, chunk_distance in search_results_with_distance
+             if chunk_distance <= MAXIMUM_DISTANCE_FOR_RELEVANT_CHUNK]
+        )
+
+    merged_documents = []
+    already_added_texts = set()
+    longest_result_list = max((len(results) for results in results_per_query), default=0)
+    for rank in range(longest_result_list):
+        for query_results in results_per_query:
+            if rank < len(query_results):
+                retrieved_document = query_results[rank][0]
+                chunk_text = retrieved_document.page_content
+                if chunk_text not in already_added_texts:
+                    already_added_texts.add(chunk_text)
+                    merged_documents.append(retrieved_document)
+                if len(merged_documents) >= MAXIMUM_TOTAL_CHUNKS_IN_CONTEXT:
+                    break
+        if len(merged_documents) >= MAXIMUM_TOTAL_CHUNKS_IN_CONTEXT:
+            break
+
+    return merged_documents
 
 
 def build_sources_line(retrieved_documents):
