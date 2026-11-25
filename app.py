@@ -476,6 +476,13 @@ const chatForm = document.getElementById("chatForm");
 const messageInput = document.getElementById("messageInput");
 const sendButton = document.getElementById("sendButton");
 
+window.addEventListener("beforeunload", function(event) {
+    if (chatArea && chatArea.querySelector(".message")) {
+        event.preventDefault();
+        event.returnValue = "";
+    }
+});
+
 function addMessage(role, content) {
 
     const welcome = document.getElementById("welcome");
