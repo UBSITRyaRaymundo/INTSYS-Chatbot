@@ -3,6 +3,7 @@ import uuid
 import json
 import threading
 import traceback
+import time
 
 from flask import Flask, request, session, jsonify, Response, stream_with_context, render_template_string
 import rag
@@ -414,7 +415,7 @@ body.dark .message.user {
 
             <div class="suggestions">
                 <button class="suggestion-button" type="button">
-                    Clinic hours
+                    What time does the clinic open?
                 </button>
 
                 <button class="suggestion-button" type="button">
@@ -422,7 +423,7 @@ body.dark .message.user {
                 </button>
 
                 <button class="suggestion-button" type="button">
-                    Healthy lifestyle tips
+                    What should I not do if I have dengue?
                 </button>
             </div>
 
@@ -451,6 +452,7 @@ body.dark .message.user {
 
             <textarea
                 id="messageInput"
+                autocomplete="off"
                 placeholder="Ask UB Health Chatbot..."
                 rows="1"
                 required
@@ -476,8 +478,18 @@ const chatForm = document.getElementById("chatForm");
 const messageInput = document.getElementById("messageInput");
 const sendButton = document.getElementById("sendButton");
 
+window.addEventListener("pageshow", function(event) {
+    if (event.persisted) {
+        window.location.reload();
+        return;
+    }
+    messageInput.value = "";
+});
+
 window.addEventListener("beforeunload", function(event) {
-    if (chatArea && chatArea.querySelector(".message")) {
+    if ((chatArea && chatArea.querySelector(".message")) ||
+        (messageInput && messageInput.value.trim()) ||
+        (sendButton && sendButton.disabled)) {
         event.preventDefault();
         event.returnValue = "";
     }
@@ -758,15 +770,30 @@ def get_chat_session():
 @app.route("/", methods=["GET"])
 def home():
 
-    chat_id = get_chat_session()
+    previous_chat_id = session.get("chat_id")
+    chat_id = str(uuid.uuid4())
+    session["chat_id"] = chat_id
 
     with chat_lock:
-        messages = list(chat_sessions[chat_id]["messages"])
+        if previous_chat_id:
+            chat_sessions.pop(previous_chat_id, None)
+        chat_sessions[chat_id] = {
+            "messages": [],
+            "chat_history": []
+        }
 
-    return render_template_string(
-        HTML_PAGE,
-        messages=messages,
-        dark_mode=session.get("dark_mode", False)
+    return Response(
+        render_template_string(
+            HTML_PAGE,
+            messages=[],
+            dark_mode=session.get("dark_mode", False)
+        ),
+        headers={
+            "Cache-Control": "no-store, no-cache, must-revalidate, max-age=0",
+            "Pragma": "no-cache",
+            "Expires": "0"
+        },
+        mimetype="text/html"
     )
 
 
@@ -825,6 +852,8 @@ def chat():
 
         full_response = ""
         started = False
+        request_start_time = time.time()   
+
 
         try:
 
@@ -838,6 +867,7 @@ def chat():
 
                 if not started:
                     started = True
+                    print(f"[timing] seconds until first piece: {time.time() - request_start_time:.1f}") 
                     yield "data: " + json.dumps({
                         "type": "start"
                     }) + "\n\n"
@@ -848,33 +878,38 @@ def chat():
                     "type": "chunk",
                     "text": answer_piece
                 }) + "\n\n"
+            print(f"[timing] total seconds: {time.time() - request_start_time:.1f}")
 
             answer_for_history = full_response.split(
                 "\n\nSources:"
             )[0]
 
-            if rag.INJECTION_REPLY in full_response:
-                return
+            replies_that_should_not_enter_history = [
+                rag.INJECTION_REPLY, rag.PROFANITY_REPLY, rag.OUT_OF_SCOPE_REPLY,
+                rag.NO_INFORMATION_REPLY, rag.GREETING_REPLY, rag.FAREWELL_REPLY,
+                rag.CRISIS_REPLY_FOR_SELF
+            ]
+            reply_should_be_skipped = any(
+                fixed_reply in full_response
+                for fixed_reply in replies_that_should_not_enter_history
+            )
 
-            with chat_lock:
-                current_session = chat_sessions.get(chat_id)
+            if not reply_should_be_skipped:
+                with chat_lock:
+                    current_session = chat_sessions.get(chat_id)
 
-                if current_session is not None:
-                    current_session["messages"].append({
-                        "role": "assistant",
-                        "content": full_response
-                    })
-
-                    current_session["chat_history"].extend([
-                        ("human", prompt),
-                        ("ai", answer_for_history.strip())
-                    ])
-
-                    current_session["chat_history"] = (
-                        current_session["chat_history"][
-                            -rag.NUMBER_OF_HISTORY_MESSAGES_TO_KEEP:
-                        ]
-                    )
+                    if current_session is not None:
+                        current_session["messages"].append({
+                            "role": "assistant",
+                            "content": full_response
+                        })
+                        current_session["chat_history"].extend([
+                            ("human", prompt),
+                            ("ai", answer_for_history.strip())
+                        ])
+                        current_session["chat_history"] = (
+                            current_session["chat_history"][-rag.NUMBER_OF_HISTORY_MESSAGES_TO_KEEP:]
+                        )
 
             yield "data: " + json.dumps({
                 "type": "done"
